@@ -68,6 +68,15 @@ complete feature/performance parity is tracked in the current parity goal.
 
 ## Functional qualification
 
+To test prompt admission **without a patched stock renderer**, use
+[`test/admission.py`](test/admission.py) (`--help` lists the prerequisites).
+It launches the stock 2.4.2 **service**, the production plugin in a fixture-owned
+PTY, and the real Rust child. It withholds an already accepted HTTP reply,
+types a second draft, and checks both saved messages through the TS API after
+reopen. It does not qualify terminal handoff in the stock TUI. For a read-only
+Home/geometry comparison or to verify the official host's refusal to spawn
+Rust, see [`test/home_pair.py`](test/home_pair.py).
+
 Build the actual Rust binary with `CARGO_BUILD_JOBS=4 cargo build -p oc2 --bin oc2
 --locked` (or the final release gate). Use the host built by the pinned recipe in
 [upstream/](upstream/README.md), **not stock**, for the functional probes:
