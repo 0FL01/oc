@@ -889,6 +889,119 @@ async fn short_home_shrinks_the_top_spacer_before_clipping_the_prompt() {
     }
 }
 
+fn bridge_home_state() -> TuiState {
+    use oc_core::opencode::{Catalog, Init, Selection};
+
+    let (app, _, _, _) = CoreApp::opencode_channel(
+        4,
+        Init {
+            location: "/fixture".into(),
+            session: None,
+            catalog: Catalog {
+                models: Vec::new(),
+                agents: Vec::new(),
+                agent_models: Default::default(),
+                selection: Selection {
+                    agent: None,
+                    model: None,
+                },
+            },
+        },
+    );
+    let mut state = TuiState::new_home(app);
+    state.chrome.devtools = Some(false);
+    state
+}
+
+#[test]
+fn bridge_home_matches_stock_draft_hints_and_version_rows() {
+    let mut state = bridge_home_state();
+    state.restore_prompt("draft".into());
+    let version = env!("CARGO_PKG_VERSION");
+    // Zero-based cells from stock OpenCode 2.4.2.
+    for (width, height, x, draft_y, hint_y, version_y) in [
+        (80, 12, 6, 7, 11, None),
+        (80, 13, 6, 8, 12, None),
+        (80, 14, 6, 8, 12, Some(13)),
+        (80, 15, 6, 9, 13, Some(14)),
+        (80, 16, 6, 8, 12, Some(14)),
+        (140, 40, 36, 21, 25, Some(38)),
+    ] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| render(frame, &state)).unwrap();
+        assert_eq!(
+            terminal.get_cursor_position().unwrap(),
+            (x + 5, draft_y).into(),
+            "{width}x{height}"
+        );
+        let buffer = terminal.backend().buffer();
+        let row = |y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        };
+        assert_eq!(buffer[(x, draft_y)].symbol(), "d", "{width}x{height}");
+        assert!(
+            row(hint_y).trim_end().ends_with("ctrl+p commands"),
+            "{width}x{height}"
+        );
+        assert_eq!(
+            (0..height).find(|&y| row(y).trim_end().ends_with(version)),
+            version_y,
+            "{width}x{height}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bridge_short_home_wrapped_draft_uses_full_height_after_spacer_shrinks() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    let mut state = bridge_home_state();
+    let mut draft = format!("{}parity-draft-42", "abcdEFGH".repeat(27));
+    state.restore_prompt(draft.clone());
+    let area = Rect::new(0, 0, 80, 16);
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    terminal.draw(|frame| render(frame, &state)).unwrap();
+    assert_eq!(terminal.get_cursor_position().unwrap(), (27, 10).into());
+    let buffer = terminal.backend().buffer();
+    let input = Rect::new(6, 7, 70, 4);
+    assert_eq!(prompt_text_geometry(&state, area).0, input);
+    for (y, prefix) in
+        (input.y..input.bottom()).zip(["abcdEF", "GHabcd", "EFGHab", "cdEFGHparity-draft-42"])
+    {
+        let row = (input.x..input.right())
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>();
+        assert!(row.starts_with(prefix), "row {y}: {row}");
+    }
+    assert_eq!(buffer[(3, 13)].symbol(), "╹");
+    let footer = (0..area.width)
+        .map(|x| buffer[(x, 14)].symbol())
+        .collect::<String>();
+    // Stock paints the version over the end of the hint on this wrapped frame.
+    assert!(footer.contains("ctrl+p com"));
+    assert!(footer.trim_end().ends_with(env!("CARGO_PKG_VERSION")));
+
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        state.handle_mouse(
+            MouseEvent {
+                kind,
+                column: input.x + 2,
+                row: input.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            area,
+        );
+    }
+    state.handle_key(KeyAction::Char('X')).await;
+    draft.insert(72, 'X');
+    assert_eq!(state.input(), draft);
+}
+
 #[tokio::test]
 async fn home_hint_is_hidden_when_typing_and_session_has_no_hint() {
     let mut state = golden_state().await;

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import signal
 import socket
@@ -86,8 +87,8 @@ def compare(mode, args):
             host_write.sendall(json.dumps(dict(type='activate', version=1, init=init)).encode() + b'\n')
         def home_painted():
             frame = screen()
-            # Don't require the end of the hint: at 80x12 Rust draws its
-            # version over it, which is evidence, not a harness timeout.
+            # Don't require the end of the hint: an overlapping version is a
+            # geometry regression, not a readiness timeout.
             return 'ctrl+p' in frame and 'agents' in frame and '╹▀' in frame
 
         until(home_painted, 15)
@@ -101,6 +102,10 @@ def compare(mode, args):
         draft = screen()
         (cwd / 'draft.txt').write_text(draft)
         cells = [(i + 1, line.index(marker) + 1) for i, line in enumerate(draft.splitlines()) if marker in line]
+        # Compare version *placement*, not the identity of distinct binaries.
+        versions = [(i, match.end()) for i, line in enumerate(draft.splitlines(), 1)
+                    if (match := re.search(r'\d+\.\d+\.\d+$', line.rstrip()))]
+        hints = [i for i, line in enumerate(draft.splitlines(), 1) if 'ctrl+p commands' in line]
         if mode == 'rust':
             os.write(master, b'\x7f' * len(marker) + b'/exit\r')
             with host_read.makefile('rb') as reader:
@@ -118,14 +123,14 @@ def compare(mode, args):
         pid = None
         assert termios.tcgetattr(slave) == original, 'termios not restored'
         exit_code = os.waitstatus_to_exitcode(status)
-        print(json.dumps(dict(mode=mode, draft_cells=cells, termios_restored=True,
+        print(json.dumps(dict(mode=mode, draft_cells=cells, hint_rows=hints, version_ends=versions, termios_restored=True,
                               exit=exit_code)), flush=True)
         if mode == 'rust':
             assert exit_code == 0, 'Rust did not quit cleanly'
         if mode == 'stock-plugin':
             assert not (cwd / 'child-spawned').exists(), 'unpatched host launched a Rust child'
         assert len(cells) == 1, 'ambiguous draft marker'
-        return cells[0]
+        return dict(draft=cells[0], hints=hints, versions=versions)
     finally:
         if pid is not None:
             try:
@@ -141,6 +146,8 @@ def compare(mode, args):
 
 
 def main():
+    if not __debug__:
+        sys.exit('run without Python optimization so the isolation and parity checks remain enabled')
     assert os.getuid() != 0
     settings = argparse.ArgumentParser(add_help=False)
     settings.add_argument('--truecolor', action='store_true')
@@ -190,9 +197,13 @@ def main():
     args = settings.parse_args(sys.argv[2:])
     stock = compare('stock', args)
     rust = compare('rust', args)
-    assert stock == rust, f'Home draft position differs: {stock=} {rust=}'
+    assert stock['hints'], 'stock checkpoint did not contain the complete command hint'
+    version = [] if args.rows < 14 else [(args.rows - int(args.rows >= 16), args.cols - 2)]
+    assert stock['versions'] == version, f'unexpected stock footer checkpoint: {stock=} {version=}'
+    assert stock == rust, f'Home composer/footer geometry differs: {stock=} {rust=}'
     if args.check_unpatched_host:
-        assert compare('stock-plugin', args) == stock, 'fallback changed the stock composer position'
+        fallback = compare('stock-plugin', args)
+        assert fallback == stock, 'fallback changed the stock Home geometry'
 
 
 if __name__ == '__main__':

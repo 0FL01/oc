@@ -1669,26 +1669,21 @@ fn home_prompt_geometry(state: &TuiState, frame: Rect, area: Rect) -> (u16, Rect
         .min((frame.height / 3).max(6))
         .max(1);
     let h = input_height + 3;
-    let logo = home_logo(Theme::dark(), area.width, area.height);
-    let logo_height = logo.len() as u16;
-    // The footer is a separate flex child: absent below 44x12, padding-only
-    // without an item at 44..63, and unpadded below 16 rows. Inventory that
-    // cannot be painted must not reserve a footer row in the centered content.
-    let footer_rows = if area.width < 44 || area.height < 12 {
-        0
+    let logo_height = home_logo(Theme::dark(), area.width, area.height).len() as u16;
+    let footer_rows = home_footer_padding(state, frame, area).map_or(0, |padding| {
+        2 * padding + u16::from(area.width >= 64 || state.mcp_status_counts().is_some())
+    });
+    let centered_height = area.height.saturating_sub(footer_rows);
+    // The pinned footer reduces the bridge spacer's available height. Once
+    // the spacer is gone, the fixed-height prompt may overflow into the
+    // footer's rows and is clipped only at the bottom of Home.
+    let spacer_budget = if state.is_opencode() {
+        centered_height
     } else {
-        2 * u16::from(area.height >= 16)
-            + u16::from(area.width >= 64 || state.mcp_status_counts().is_some())
+        area.height
     };
-    // The upstream 3-row spacer may flex-shrink to zero before the logo when
-    // the prompt, underline and footer consume the entire short viewport.
-    let top_spacer = 3.min(area.height.saturating_sub(h + logo_height + 4));
-    let y = area.y
-        + area
-            .height
-            .saturating_sub(h + logo_height + 6 + footer_rows)
-            / 2
-        + top_spacer;
+    let top_spacer = 3.min(spacer_budget.saturating_sub(h + logo_height + 4));
+    let y = area.y + centered_height.saturating_sub(h + logo_height + 6) / 2 + top_spacer;
     let prompt_y = (y + logo_height + 2).min(area.bottom());
     let body = Rect::new(
         x,
@@ -1785,7 +1780,7 @@ fn render_home(frame: &mut Frame<'_>, state: &TuiState, theme: &Theme, area: Rec
     render_footer(frame, state, theme, footer, area.width);
     render_slash(frame, state, theme, body);
     render_mentions(frame, state, theme, body);
-    if let Some((rect, line)) = home_mcp_slot(state, theme, area) {
+    if let Some((rect, line)) = home_mcp_slot(state, theme, frame.area(), area) {
         frame.render_widget(
             Paragraph::new(line).style(
                 Style::default()
@@ -1795,10 +1790,10 @@ fn render_home(frame: &mut Frame<'_>, state: &TuiState, theme: &Theme, area: Rec
             rect,
         );
     }
-    // The pinned Home footer exists at 44x12 but its version slot is shown
-    // only at widths >= 64 (`homeFooterVisibility`). Keep the real package
-    // version at wider sizes instead of substituting the reference identity.
-    if area.height >= 12 && area.width >= 64 {
+    // The version slot is shown only at widths >= 64 (`homeFooterVisibility`).
+    if area.width >= 64
+        && let Some(y) = home_footer_y(state, frame.area(), area)
+    {
         let version = env!("CARGO_PKG_VERSION");
         let row_width = area.width.saturating_sub(2);
         let version_width = version.len() as u16;
@@ -1806,7 +1801,7 @@ fn render_home(frame: &mut Frame<'_>, state: &TuiState, theme: &Theme, area: Rec
             Paragraph::new(version).style(Style::default().fg(theme.text_muted())),
             Rect::new(
                 area.x + row_width.saturating_sub(version_width),
-                home_footer_y(area),
+                y,
                 row_width.min(version_width),
                 1,
             ),
@@ -1815,10 +1810,16 @@ fn render_home(frame: &mut Frame<'_>, state: &TuiState, theme: &Theme, area: Rec
 }
 
 /// Pinned Home footer's live MCP item; command visibility follows viewport width.
-fn home_mcp_slot(state: &TuiState, theme: &Theme, area: Rect) -> Option<(Rect, Line<'static>)> {
-    if !state.home || area.height < 12 || area.width < 44 {
+fn home_mcp_slot(
+    state: &TuiState,
+    theme: &Theme,
+    frame: Rect,
+    area: Rect,
+) -> Option<(Rect, Line<'static>)> {
+    if !state.home {
         return None;
     }
+    let y = home_footer_y(state, frame, area)?;
     let (connected, failed) = state.mcp_status_counts()?;
     let (label, color) = if failed > 0 {
         (format!("{failed} MCP failed"), theme.error())
@@ -1844,18 +1845,29 @@ fn home_mcp_slot(state: &TuiState, theme: &Theme, area: Rect) -> Option<(Rect, L
         ));
     }
     let line = Line::from(spans);
-    let rect = Rect::new(area.x + 2, home_footer_y(area), line.width() as u16, 1);
+    let rect = Rect::new(area.x + 2, y, line.width() as u16, 1);
     Some((rect, line))
 }
 
-fn home_footer_y(area: Rect) -> u16 {
-    // Pinned footer drops its top/bottom padding below 16 terminal rows.
-    area.bottom() - if area.height < 16 { 1 } else { 2 }
+/// The padding on each side of a mounted pinned Home footer.
+fn home_footer_padding(state: &TuiState, frame: Rect, area: Rect) -> Option<u16> {
+    let (viewport, min_height) = if state.is_opencode() {
+        (frame, 14)
+    } else {
+        (area, 12)
+    };
+    (viewport.width >= 44 && viewport.height >= min_height)
+        .then_some(u16::from(viewport.height >= 16))
+}
+
+fn home_footer_y(state: &TuiState, frame: Rect, area: Rect) -> Option<u16> {
+    let padding = home_footer_padding(state, frame, area)?;
+    (area.height > padding).then(|| area.bottom() - padding - 1)
 }
 
 /// The exact drawn item, not the whole footer row, owns MCP modal activation.
 pub(crate) fn home_mcp_rect(state: &TuiState, frame: Rect) -> Option<Rect> {
-    home_mcp_slot(state, Theme::dark(), prompt_main(state, frame)).map(|(rect, _)| rect)
+    home_mcp_slot(state, Theme::dark(), frame, prompt_main(state, frame)).map(|(rect, _)| rect)
 }
 
 /// Upstream logo.ts/component/logo.tsx glyphs; theme-derived shadow cells.

@@ -131,6 +131,25 @@ async fn home_mcp_live_counts_styles_and_breakpoints_use_the_typed_inventory() {
     assert_eq!(state.mcp_status_counts(), None);
 }
 
+#[test]
+fn bridge_home_mcp_paint_and_hit_rect_share_the_pinned_footer_breakpoint() {
+    let mut state = bridge_home_state();
+    state.chrome.location = Some("/footer-fixture".into());
+    state.apply_mcp_snapshot(inventory(&[McpStatus::Connected], 1));
+    for (width, height, item_y) in [(43, 14, None), (44, 13, None), (44, 14, Some(13))] {
+        let area = Rect::new(0, 0, width, height);
+        let rows = screen(&state, width, height);
+        assert_eq!(
+            rows.iter().position(|row| row.contains("⊙ 1 MCP")),
+            item_y.map(usize::from)
+        );
+        assert_eq!(
+            home_mcp_rect(&state, area),
+            item_y.map(|y| Rect::new(2, y, 7, 1))
+        );
+    }
+}
+
 #[tokio::test]
 async fn home_mcp_item_opens_the_existing_modal_without_changing_draft_or_effects() {
     let mut state = golden_state().await;
