@@ -7,6 +7,11 @@ qualification; the [parent README](../README.md) preserves the unmodified stock
 2.2.7 failure and the minimal Rust child build. A lifecycle probe is not the
 integrated Rust interface or feature/perceptual parity.
 
+**Newer upstream:** for OpenCode `eeeeaa0db3` / OpenTUI 0.9.9, use the
+[current parity goal](../../../docs/goals/2026-11-28-ts-frontend-parity.md), not
+the 2.2.7 artifact or toolchain below. The host patch dry-applies; the native
+patch requires a context change. Neither fact qualifies a current build.
+
 ## Owners and API
 
 - `opencode.patch` reuses the TUI's existing lifecycle finalizer set. Managed

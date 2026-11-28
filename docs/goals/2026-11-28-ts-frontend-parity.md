@@ -7,8 +7,8 @@ Status: active · 2026-11-28. Источник: запрос на RECON и по�
 | Outcome | Что считается результатом | Primary evidence | Статус |
 |---|---|---|---|
 | R1 RECON | Карта векторов с владельцами, расхождениями, экспериментами, зависимостями и следующим проверяемым шагом | Baseline ниже + воспроизводимые пробы | verified (начальный срез) |
-| R2 Backend | Rust input → действие на том же TS backend → durable state/event → Rust frame, включая восстановление истории, изоляцию location/session и ошибочные исходы | Изолированный парный PTY и независимое чтение состояния TS API | pending |
-| R3 UI/UX | Одинаковые сценарии Home/Session, composer, transcript, dialogs, интеграций и управления сессиями дают те же действия, содержимое и оформление, что актуальный TS TUI | Парные входы, кадры, курсор, mouse hit targets и backend assertions | pending |
+| R2 Backend | Rust input → действие на том же TS backend → durable state/event → Rust frame, включая восстановление истории, изоляцию location/session и ошибочные исходы | Изолированный парный PTY и независимое чтение состояния TS API | in progress |
+| R3 UI/UX | Одинаковые сценарии Home/Session, composer, transcript, dialogs, интеграций и управления сессиями дают те же действия, содержимое и оформление, что актуальный TS TUI | Парные входы, кадры, курсор, mouse hit targets и backend assertions | in progress |
 | R4 Performance | Сопоставлены задержки ввода, pacing, throughput, scroll, CPU/RSS под одинаковой существенной нагрузкой; Rust сохраняет отзывчивость без потери состояния | Одинаковый trace, распределения и проверка конечного состояния; high-Hz отдельно на подходящем терминале | in progress |
 
 Изменяем по подтверждённому срезу plugin/bridge DTO, адаптер и Rust TUI, их прямые tests/fixtures. TS — единственная authority. Не подключать Rust runtime/storage для заполнения отсутствующих полей. Никакого авто-replay неизвестного эффекта. Upstream checkout — read-only oracle. Тестовые клиенты только в изоляции, без пользовательского owner, config, credentials и платной генерации. Не менять native UX попутно.
@@ -132,3 +132,53 @@ python3 -I plugins/oc2-rust-tui/test/home_pair.py --opencode "$HOME/.opencode/bi
 - **Точка интеграции:** H1–H3 открыты, поэтому перенос предыдущего actual-host PASS запрещён. Пока они открыты, C1 можно проверять на настоящем child/peer и с отдельным fixture TS service; это не признание полноценной интеграции. Далее **E1 → E2 → F1** (выше визуальной косметики из-за неправильного routing/ответа), параллельно H1 → H2 → H3. Если pristine native resume уже исправлен — не переносить лишний patch. Если public awaited hook появится — проверить его семантику и отказаться от собственного patch только после H3.
 - **H2, проверка отрицательной гипотезы:** stock 2.4.2 tag и checkout оба pin `@opentui/core@0.9.9`. В отдельном isolated PTY тестовый plugin **сам владеет** `await renderer.suspend()`/`resume()`; между ними пишет `?1015h` и `?1004h` (имитация изменившего modes внешнего UI). До завершения resume пойманы `1049h 25l 2027h 2004h 2031h 1000h 1002h 1003h 1006h`, но **ни `1015l`, ни `1004l`**, в оставшемся trace до штатного shutdown их также нет. Termios при этом восстановлен. Это наблюдение команд, не полный VT-emulator proof или SIGKILL test. `$TMPDIR/ts-parity-SCElkn/resume.py` создаёт одноразовую fixture; `$TMPDIR/oc2-home-pair-ddr6rhqx/stock-plugin/frames.vt`, маркеры `PROBE-BEGIN/END`.
 - **H2, source probe:** npm 0.9.9 `gitHead=c93d6f5a57c6d206399d2506aa7e05153b88ffd5`. Прочитаны только `packages/native/src/{ansi,session,terminal}.zig` и `tests/session-terminal_test.zig`; Git blobs сверены с деревом этого SHA. Старый native patch с `--fuzz=0` **не применяется** к `session.zig`: между enterAltScreen и `.enable` появился startup-only `queryExplicitWidth`. В scratch сохранён `ts-parity-SCElkn/rebase-try/candidate.patch` с новым контекстом; zero-fuzz dry run всех трёх файлов теперь проходит без изменения алгоритма. **Не собран**, native unit test и новый ELF не проверены: это unlock для H2, не фикс установленного 2.4.2. Старый квалифицированный patch в repo не перезаписан. Измерение опровергло допущение, что достаточно одного TS lifecycle patch.
+
+### Сквозная проверка до изменений C1
+
+1. **Контроль с ручным fd peer:** реальная клавиша, create/prompt настоящего stock 2.4.2, живые `inbox.enqueued/delivered`, `text.ended`, `execution.succeeded`; одна сессия/один user message, ответ из независимого history read вернулся в реальный Rust frame. Два запуска. `$TMPDIR/oc2-stock-peer-e2e.uIS3eZ/run.py` и `result-bxf0fz_v/`. Скрипт сам переводит события в refresh, поэтому **это не проверка producer плагина**.
+2. **Сняли эту подмену:** принадлежащий fixture terminal host вызывает неизменённый `P/tui.ts` с настоящими `P/protocol.ts`, `P/projection.ts`, `U/client/src/promise/client.ts` и `/api/event` настоящего TS **2.4.2**. Только renderer/lifecycle/router и loopback provider — тестовые; host владеет отдельным PTY, stock renderer не обманывается и не suspend-ится. Fixture Bun 1.3.6 и Effect 4.0.5, не заявляем locked build Effect 4.1.0. Дважды: до Enter 0 sessions/provider calls; **1 create, 1 prompt**, первая часть `Stock plugin streamed` отрисована, пока provider ещё держит вторую часть; затем полный ответ, независимый API подтвердил user/assistant/idle(succeeded). Reopen в новом PTY на том же ID показал сохранённый ответ, история не изменилась. `/exit` и shutdown дождались join до resume/release, termios восстановлен. Это реальная **data-plane E2E text** для старого release hash `0f5740…`; это **не H3**.
+
+Повтор для любого проверяемого child из корня репо (локальный временный стенд; сохранять только synthetic evidence). `probe.py` SHA256 `167eeb017160a3bdf1ce0dfa3f079ce6061929a36d7a22abccd587c0fd7802a7`, `host.ts` `4c1b687308b478b199ff4b2b7afd5e69132ee75893896dcfa5ed939d21b9b1a5`. Исходное evidence — `run.a667ydc2/{result.json,readback.json,submit.host.jsonl}`.
+
+```sh
+P="$TMPDIR/oc2-stock-plugin-probe.TUeNV8xx"
+python3 -I "$P/probe.py" --repo "$PWD" --opencode "$HOME/.opencode/bin/opencode" \
+  --oc2 target/release/oc2 --bun "$HOME/.bun/bin/bun" --screen "$P/screen" --cache "$HOME/.bun/install/cache"
+```
+
+### Home: проверено больше, чем координата текстового поля
+
+- Взяты первые полностью завершённые synchronized frames с marker; повтор с `COLORTERM=truecolor` (140×40). `vt100` 0.16.2: cursor у обоих видим и на `(22,52)`, bold=false. Но stock ввёл текст **#ffffff на #202020**, Rust — **#eeeeee на #1e1e1e**. В 204 одинаковых непустых glyph positions отличались encoded fg или bg; ещё 169 cell contents различались (включая toast и synthetic catalog, это не 169 подтверждённых visual bugs). Без truecolor stock использовал indexed `15/234`, Rust RGB. Parser и captures: `$TMPDIR/ts-parity-SCElkn/styled.rs`, `$TMPDIR/oc2-home-pair-_e7vc9l_`. Это decoded cell evidence, не screenshot и не монитор.
+- `home_pair.py --truecolor` поддерживает `--cols/--rows`. При 80×12/13 у обоих marker `(8,7)`/`(9,7)`, но Rust version затёр конец подсказки: `ctrl+p com0.2.0`. При **80×14** stock `(9,7)`, Rust `(10,7)`, stock version на отдельной строке. Проверка паритета **падает ожидаемо и сохранена** (`--cols 80 --rows 14 --truecolor`; `oc2-home-pair-lzdga5ov/`). Первая проба маленькой геометрии ждала неналоженную надпись и дала timeout вместо сравнения; теперь readiness требует border и начало hints. Целевой gate V2 — отдельное место footer и верные prompt/hit rect, а не сдвиг текста поверх footer.
+
+### Длинная история: реальные ресурсы и input-to-visible
+
+Одинаковые 2 000 text bodies по 331 B, `140×40`, 10 ASCII glyph + Backspace пар/с (Backspace через 50 ms). CPU — `/proc/pid/stat`, % одного ядра, 10 ms resolution; RSS — samples `smaps_rollup`, а не суммарная память системы. Latency — от PTY write до END **первого decoded frame с ожидаемым glyph**, включая scheduler. Ryzen 7 5700X, без pinning. Три свежих Rust процесса с synthetic peer; отдельно один stock UI с собственным изолированным TS service, без отправки prompt. Старые бинарные hashes указаны выше. `$TMPDIR/oc2-long-pty.NaBErJZW/README.md` — команды, captures и raw counters.
+
+| Роль / фаза | CPU | RSS MiB | Input p50 / p95 / p99 / max, ms |
+|---|---:|---:|---|
+| Rust child idle, 5 s | 0 зарегистрированных ticks | 21,86–22,25 | — |
+| Rust child typing, 10 s | 0,90–1,10% | 21,86–22,30 | 0,52 / 1,22 / 4,78 / 15,70 (n=297) |
+| Rust child stream+typing, 25 s, 3 000 delta | 16,60–18,44% | 21,71–23,08 | 2,79 / 4,26 / 9,73 / **56,03** (n=747) |
+| Rust child idle после settle, 12 s | 0 зарегистрированных ticks | 21,53–23,03 | — |
+| Stock UI idle / typing | 0,60% / 13,49% | 183,22–199,71 | 3,82 / 5,02 / 6,16 / 6,16 (typing n=99) |
+| TS service stock-прогона, idle / typing | 0,40% / 2,40% | 279,17–311,38 | — |
+
+**Не складывать** отдельные Rust child и stock service цифры как замер связки с плагином: held stock renderer/JS host, SSE projection, provider и IPC в этой Rust CPU-метрике не учтены. Один 56 ms outlier сохранился в распределении; механизм не установлен. Stock streaming и monitor present не измерялись.
+
+**Новая гипотеза S6:** отдельная последовательность older → newer → wheel до видимого конца/исчезновения Jump to latest → 120 live deltas **не показала новый marker**, хотя прежний хвост и draft видны. Не выдавать такой run за быстрый stream. Сначала проверить `State.detached` при переходе через последнюю непустую страницу с cursor и пустую следующую, затем повторить с real TS read/event и привязкой к user scroll intent.
+
+### Как воспроизвести H1/H2, не испортив старую пару
+
+Новый host требует отдельных scratch sources. `opencode.patch` оставить как есть; контекстный перенос для **0.9.9** ниже даёт `candidate.patch` с SHA256 `c8f15c954f6df195e31e187f8480aa6ea41cc589f963d405ec9207fbad67871d`. После сверки хеша — dry run от корня disposable OpenTUI, не запускать в установленном пакете:
+
+```sh
+sed -e 's/^@@ -1211,6 +1211,13 @@/@@ -1240,6 +1240,13 @@/' \
+    -e 's/                 progress.step = if (progress.rows_remaining == 0) .enable else .reserve_rows;/                 if (progress.phase == .setting_up and candidate.explicit_width_probed) try candidate.queryExplicitWidth(writer);/' \
+    plugins/oc2-rust-tui/upstream/opentui.patch > "$D/candidate.patch"
+patch --dry-run --batch --forward --fuzz=0 -d "$OPENTUI_SCRATCH" -p1 < "$D/candidate.patch"
+```
+
+1. H1: upstream lock требует **Bun 1.4.4**, OpenTUI **0.9.9**, Effect **4.1.0**. Текущая локальная среда (Bun 1.3.6, неполный cache) недостаточна для locked gate. В scratch `bun install --frozen-lockfile --ignore-scripts`, `packages/core` fix-node-pty, typecheck `packages/{plugin,tui}` и **все** наши plugin sources; `packages/tui`: `bun test --timeout 30000 test/app-lifecycle.test.tsx -t SIGHUP`. Ctrl+Z/CLI signals отдельно в PTY. Watchdog CLI после сигнала не доказывает restoration.
+2. H2: OpenTUI native `build.zig.zon` закрепляет **Zig 0.17.1**, не 0.17.0 старого рецепта; Linux x64 archive SHA256 `3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a`. Полные sources + bundled `src/vendor/zig-deps.tar.gz`, pinned FFmpeg 9.0.2/zlib 1.3.2/NASM 3.02, musl test/glibc lib caches. `packages/native`: `zig build test -Drequire-video '-Dtest-filter=Session resume normalizes external input modes' -j4 --summary all`, один и тот же regression с test-only/полным patch: RED → GREEN. Не отключать video или native test для зелёного.
+3. A/B на isolated stock через `OPENTUI_LIB_PATH` — диагностика; конечный H3 — self-contained CLI build `--single --skip-install --skip-web-ui`, target x86_64-linux-gnu.2.17, staged lib отдельным inode (не править hardlinked Bun cache). Hash lib/ELF и rerun **без override**. Здесь эти скачивания, дорогостоящие сборки и установка в пользовательский профиль **не выполнялись**.

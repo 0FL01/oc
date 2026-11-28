@@ -21,12 +21,14 @@ import termios
 import time
 
 
-def compare(mode):
+def compare(mode, args):
     cwd = Path('/work') / mode
     cwd.mkdir()
     (cwd / 'project').mkdir()
     env = dict(PATH='/opt:/usr/bin:/bin', TERM='xterm-256color', LANG='C.UTF-8', HOME=str(cwd),
                OPENCODE_DISABLE_MODELS_FETCH='true', OPENCODE_DISABLE_AUTOUPDATE='true')
+    if args.truecolor:
+        env['COLORTERM'] = 'truecolor'
     if mode == 'stock-plugin':
         (cwd / 'project' / 'opencode.json').write_text(json.dumps({'plugins': ['/opt/plugin']}))
         # The production plugin resolves its child by PATH. Keep real exec
@@ -37,7 +39,7 @@ def compare(mode):
         launcher.chmod(0o700)
         env['PATH'] = f'{launcher.parent}:' + env['PATH']
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', args.rows, args.cols, 0, 0))
     original = termios.tcgetattr(slave)
     host_write, child_read = socket.socketpair()
     host_read, child_write = socket.socketpair()
@@ -84,7 +86,9 @@ def compare(mode):
             host_write.sendall(json.dumps(dict(type='activate', version=1, init=init)).encode() + b'\n')
         def home_painted():
             frame = screen()
-            return 'ctrl+p commands' in frame and '╹▀' in frame
+            # Don't require the end of the hint: at 80x12 Rust draws its
+            # version over it, which is evidence, not a harness timeout.
+            return 'ctrl+p' in frame and 'agents' in frame and '╹▀' in frame
 
         until(home_painted, 15)
         if mode == 'stock-plugin':
@@ -138,13 +142,17 @@ def compare(mode):
 
 def main():
     assert os.getuid() != 0
+    settings = argparse.ArgumentParser(add_help=False)
+    settings.add_argument('--truecolor', action='store_true')
+    settings.add_argument('--cols', type=int, choices=range(80, 201), metavar='80..200', default=140)
+    settings.add_argument('--rows', type=int, choices=range(12, 81), metavar='12..80', default=40)
+    settings.add_argument('--check-unpatched-host', action='store_true',
+                          help='also exercise the real plugin refusal on a stock host without its required hook')
     if sys.argv[1:2] != ['--inner']:
-        parser = argparse.ArgumentParser(description=__doc__)
+        parser = argparse.ArgumentParser(description=__doc__, parents=[settings])
         for name in ('opencode', 'oc2', 'screen'):
             parser.add_argument('--' + name, type=Path, required=True)
         parser.add_argument('--network', action='store_true', help=argparse.SUPPRESS)
-        parser.add_argument('--check-unpatched-host', action='store_true',
-                            help='also exercise the real plugin refusal on a stock host without its required hook')
         args = parser.parse_args()
         program = Path(__file__).resolve()
         if not args.network:
@@ -169,18 +177,22 @@ def main():
         if args.check_unpatched_host:
             command.extend(['--ro-bind', str(program.parents[1]), '/opt/plugin'])
         command.extend(['--ro-bind', str(program), '/opt/probe.py', '--clearenv', '--setenv', 'PATH',
-                        '/usr/bin:/bin', '--chdir', '/work', '--', '/usr/bin/python3', '-I', '/opt/probe.py', '--inner'])
+                        '/usr/bin:/bin', '--chdir', '/work', '--', '/usr/bin/python3', '-I', '/opt/probe.py', '--inner',
+                        '--cols', str(args.cols), '--rows', str(args.rows)])
+        if args.truecolor:
+            command.append('--truecolor')
         if args.check_unpatched_host:
             command.append('--check-unpatched-host')
         os.execvp(command[0], command)
     assert Path('/work').is_dir() and not Path('/home').exists() and socket.if_nameindex() == [(1, 'lo')]
     assert all(int(line.split()[1], 16) == 0 for line in Path('/proc/self/status').read_text().splitlines()
                if line.startswith(('CapEff:', 'CapPrm:', 'CapAmb:')))
-    stock = compare('stock')
-    rust = compare('rust')
+    args = settings.parse_args(sys.argv[2:])
+    stock = compare('stock', args)
+    rust = compare('rust', args)
     assert stock == rust, f'Home draft position differs: {stock=} {rust=}'
-    if '--check-unpatched-host' in sys.argv:
-        assert compare('stock-plugin') == stock, 'fallback changed the stock composer position'
+    if args.check_unpatched_host:
+        assert compare('stock-plugin', args) == stock, 'fallback changed the stock composer position'
 
 
 if __name__ == '__main__':
