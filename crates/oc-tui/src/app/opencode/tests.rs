@@ -91,7 +91,10 @@ fn session() -> opencode::Session {
 #[tokio::test]
 async fn create_ack_survives_later_prompt_refusal_with_original_draft() {
     let (mut state, mut inbox, mut control) = state(None);
-    state.handle_paste("retained draft Ω");
+    let text = "line one\nline two\nline Ω";
+    state.handle_paste(text);
+    state.editor.move_to(0, true);
+    assert_eq!(state.editor.chip_count(), 1);
     state.handle_key(KeyAction::Enter).await;
     let InboxMsg::OpenCode {
         request: Request::Create { .. },
@@ -103,23 +106,34 @@ async fn create_ack_survives_later_prompt_refusal_with_original_draft() {
     ack.send(Ok(Reply::Created { session: session() })).unwrap();
     state.poll_submission();
     assert_eq!(state.attached_session(), Some(&session().id));
-    assert_eq!(state.input(), "retained draft Ω");
+    assert!(state.input().is_empty());
     let InboxMsg::OpenCode {
-        request: Request::Prompt {
-            session: id, text, ..
-        },
+        request:
+            Request::Prompt {
+                session: id,
+                text: sent,
+                ..
+            },
         ack,
     } = inbox.try_recv().unwrap()
     else {
         panic!("prompt after create ACK");
     };
     assert_eq!(id, session().id);
-    assert_eq!(text, "retained draft Ω");
+    assert_eq!(sent, format!("{text} "));
     ack.send(Err(CoreError::Application("known refusal".into())))
         .unwrap();
     state.poll_submission();
     assert_eq!(state.attached_session(), Some(&session().id));
-    assert_eq!(state.input(), "retained draft Ω");
+    assert_eq!(state.input(), text);
+    assert_eq!(state.editor.chip_count(), 1);
+    assert_eq!(state.editor.cursor, 0);
+    assert_eq!(state.editor.selected(), Some((0, text.len())));
+    state.handle_key(KeyAction::Undo).await;
+    assert!(state.input().is_empty());
+    state.handle_key(KeyAction::Redo).await;
+    assert_eq!(state.input(), text);
+    assert_eq!(state.editor.chip_count(), 1);
     assert!(state.active_turn().is_none());
     state.reconcile_fresh_quit().await.unwrap();
     assert!(
@@ -132,28 +146,46 @@ async fn create_ack_survives_later_prompt_refusal_with_original_draft() {
 #[tokio::test]
 async fn queued_prompt_ack_is_inbox_admission_not_execution_start() {
     let (mut state, mut inbox, _control) = state(Some(session().id));
-    state.handle_paste("queue this");
+    let text = "  queue\tthis Ω  ";
+    state.handle_paste(text);
     state.queue_prompt().await;
     let InboxMsg::OpenCode {
-        request: Request::Prompt { delivery, .. },
+        request:
+            Request::Prompt {
+                delivery,
+                text: sent,
+                ..
+            },
         ack,
     } = inbox.try_recv().unwrap()
     else {
         panic!("queued prompt");
     };
     assert_eq!(delivery, InboxDelivery::Queue);
+    assert_eq!(sent, text);
+    assert!(state.input().is_empty());
+    state.handle_key(KeyAction::Undo).await;
+    assert!(
+        state.input().is_empty(),
+        "the new editor has a new undo stack"
+    );
+    for ch in "only new input".chars() {
+        state.handle_key(KeyAction::Char(ch)).await;
+    }
+    state.handle_key(KeyAction::Enter).await;
+    assert!(inbox.try_recv().is_err(), "no overlapping admission");
     ack.send(Ok(Reply::Admitted {
         item: InboxItem {
             id: "msg_inbox".into(),
             delivery,
-            text: "queue this".into(),
+            text: sent,
             images: 0,
             error: None,
         },
     }))
     .unwrap();
     state.poll_submission();
-    assert!(state.input().is_empty());
+    assert_eq!(state.input(), "only new input");
     assert!(state.active_turn().is_none());
     assert_eq!(state.status(), &TuiStatus::Idle);
     assert!(
@@ -167,6 +199,270 @@ async fn queued_prompt_ack_is_inbox_admission_not_execution_start() {
             ..
         }
     ));
+    state.handle_key(KeyAction::Enter).await;
+    assert!(matches!(inbox.try_recv().unwrap(), InboxMsg::OpenCode {
+        request: Request::Prompt { text, delivery: InboxDelivery::Steer, .. }, ..
+    } if text == "only new input"));
+}
+
+#[tokio::test]
+async fn known_refusal_never_overwrites_an_edited_composer() {
+    let (mut state, mut inbox, _control) = state(None);
+    state.handle_paste("first prompt");
+    state.handle_key(KeyAction::Enter).await;
+    let InboxMsg::OpenCode {
+        request: Request::Create { .. },
+        ack,
+    } = inbox.try_recv().unwrap()
+    else {
+        panic!("fresh create");
+    };
+    state.handle_paste("second draft");
+    ack.send(Ok(Reply::Created { session: session() })).unwrap();
+    state.poll_submission();
+    let InboxMsg::OpenCode {
+        request: Request::Prompt { text, .. },
+        ack,
+    } = inbox.try_recv().unwrap()
+    else {
+        panic!("captured prompt");
+    };
+    assert_eq!(text, "first prompt");
+    ack.send(Err(CoreError::Application("known refusal".into())))
+        .unwrap();
+    state.poll_submission();
+    assert_eq!(state.input(), "second draft");
+    assert_eq!(state.attached_session(), Some(&session().id));
+    assert!(inbox.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn enter_that_polls_a_refusal_does_not_resubmit_the_restored_draft() {
+    for submit in [
+        KeyAction::Enter,
+        KeyAction::SequenceKey("enter".into(), None),
+    ] {
+        let (mut state, mut inbox, _control) = state(Some(session().id));
+        state.handle_paste("retry only on a new keypress");
+        state.handle_key(KeyAction::Enter).await;
+        let InboxMsg::OpenCode {
+            request: Request::Prompt { .. },
+            ack,
+        } = inbox.try_recv().unwrap()
+        else {
+            panic!("prompt awaiting ACK");
+        };
+        if submit != KeyAction::Enter {
+            state.handle_key(KeyAction::Leader).await;
+        }
+        ack.send(Err(CoreError::Application("known refusal".into())))
+            .unwrap();
+        state.handle_key(submit).await;
+        assert_eq!(state.input(), "retry only on a new keypress");
+        assert!(
+            inbox.try_recv().is_err(),
+            "an already pending key cannot retry"
+        );
+        state.handle_key(KeyAction::Enter).await;
+        assert!(matches!(inbox.try_recv().unwrap(), InboxMsg::OpenCode {
+            request: Request::Prompt { text, delivery: InboxDelivery::Steer, .. }, ..
+        } if text == "retry only on a new keypress"));
+    }
+}
+
+#[tokio::test]
+async fn new_does_not_replace_the_home_with_an_outstanding_create() {
+    let (mut state, mut inbox, _control) = state(None);
+    state.handle_paste("first prompt");
+    state.handle_key(KeyAction::Enter).await;
+    let InboxMsg::OpenCode {
+        request: Request::Create { .. },
+        ack,
+    } = inbox.try_recv().unwrap()
+    else {
+        panic!("create awaiting ACK");
+    };
+    assert!(state.opencode_home_creation_pending());
+    state.handle_paste("/new ");
+    let outcome = state.handle_key(KeyAction::Enter).await;
+    assert_eq!(
+        outcome.note.as_deref(),
+        Some("OpenCode session creation pending")
+    );
+    assert!(outcome.intent.is_none());
+    assert_eq!(state.input(), "/new ");
+    ack.send(Ok(Reply::Created { session: session() })).unwrap();
+    state.poll_submission();
+    assert!(!state.opencode_home_creation_pending());
+    assert_eq!(state.attached_session(), Some(&session().id));
+    assert!(matches!(inbox.try_recv().unwrap(), InboxMsg::OpenCode {
+        request: Request::Prompt { text, .. }, ..
+    } if text == "first prompt"));
+}
+
+#[tokio::test]
+async fn leading_whitespace_keeps_slash_text_literal_for_steer_and_queue() {
+    for delivery in [InboxDelivery::Steer, InboxDelivery::Queue] {
+        let (mut state, mut inbox, _control) = state(Some(session().id));
+        let text = "  /exit\t  ";
+        state.handle_paste(text);
+        if delivery == InboxDelivery::Queue {
+            state.handle_key(KeyAction::Leader).await;
+        }
+        let outcome = state.handle_key(KeyAction::Enter).await;
+        assert!(outcome.intent.is_none());
+        assert_ne!(state.status(), &TuiStatus::Quit);
+        assert!(matches!(inbox.try_recv().unwrap(), InboxMsg::OpenCode {
+            request: Request::Prompt { text: sent, delivery: mode, .. }, ..
+        } if sent == text && mode == delivery));
+    }
+}
+
+#[tokio::test]
+async fn agent_and_model_acks_submit_the_same_captured_prompt() {
+    let (mut state, mut inbox, _control) = state(Some(session().id));
+    let original = Selection {
+        agent: Some("build".into()),
+        model: Some(oc_core::queries::ModelRef {
+            provider: "fixture".into(),
+            id: "first".into(),
+            variant: None,
+        }),
+    };
+    let mut selected = original.model.clone().unwrap();
+    selected.id = "second".into();
+    let entry = |id: &str| oc_core::queries::ModelEntry {
+        id: id.into(),
+        display_name: id.into(),
+        ..Default::default()
+    };
+    let first = entry("first");
+    let second = entry("second");
+    let source = state.opencode.as_mut().unwrap();
+    let catalog = std::sync::Arc::make_mut(source.catalog.as_mut().unwrap());
+    for entry in [first.clone(), second.clone()] {
+        catalog.models.push(opencode::Model {
+            provider: "fixture".into(),
+            entry,
+        });
+    }
+    state.apply_opencode_selection(original.clone());
+    state
+        .apply_agent_preview(CatalogSnapshot {
+            agent_id: Some("plan".into()),
+            provider: "fixture".into(),
+            model_id: selected.id.clone(),
+            models: vec![first, second],
+            chrome: state.chrome.clone(),
+            variant: None,
+            auto_accept: Default::default(),
+            agents: Vec::new(),
+            commands: Vec::new(),
+            command_descriptions: Default::default(),
+        })
+        .unwrap();
+
+    let text = "  captured before either selection ACK  ";
+    state.handle_paste(text);
+    state.handle_key(KeyAction::Enter).await;
+    let InboxMsg::OpenCode {
+        request: Request::SelectAgent { agent, .. },
+        ack,
+    } = inbox.try_recv().unwrap()
+    else {
+        panic!("agent selection first");
+    };
+    assert_eq!(agent, "plan");
+    assert!(state.input().is_empty());
+    state.handle_paste("a different draft");
+    let mut selection = Selection {
+        agent: Some(agent),
+        model: original.model,
+    };
+    ack.send(Ok(Reply::Selection {
+        selection: selection.clone(),
+    }))
+    .unwrap();
+    state.poll_submission();
+    let InboxMsg::OpenCode {
+        request: Request::SelectModel { model, .. },
+        ack,
+    } = inbox.try_recv().unwrap()
+    else {
+        panic!("explicit model selection follows the agent ACK");
+    };
+    assert_eq!(model, selected);
+    selection.model = Some(model);
+    ack.send(Ok(Reply::Selection {
+        selection: selection.clone(),
+    }))
+    .unwrap();
+    state.poll_submission();
+    assert_eq!(state.opencode_selection().unwrap(), selection);
+    assert_eq!(state.input(), "a different draft");
+    assert!(matches!(inbox.try_recv().unwrap(), InboxMsg::OpenCode {
+        request: Request::Prompt { text: sent, .. }, ..
+    } if sent == text));
+}
+
+#[tokio::test]
+async fn lost_prompt_receipt_does_not_restore_or_resend_uncertain_input() {
+    let (mut state, mut inbox, _control) = state(Some(session().id));
+    state.handle_paste("uncertain input");
+    state.handle_key(KeyAction::Enter).await;
+    let InboxMsg::OpenCode {
+        request: Request::Prompt { .. },
+        ack,
+    } = inbox.try_recv().unwrap()
+    else {
+        panic!("prompt");
+    };
+    drop(ack);
+    state.poll_submission();
+    assert!(state.input().is_empty());
+    state.handle_key(KeyAction::Enter).await;
+    assert!(inbox.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn prompt_expands_only_tracked_text_chips_and_keeps_the_separators() {
+    let (mut state, mut inbox, _control) = state(Some(session().id));
+    state.handle_paste("  [Pasted ~3 lines] "); // A typed label is ordinary text.
+    state.handle_paste("one\r\ntwo\r\nthree");
+    state.handle_paste("界\n二\n三");
+    state.handle_paste(" end ");
+    assert_eq!(state.editor.chip_count(), 2);
+    state.handle_key(KeyAction::Enter).await;
+    let InboxMsg::OpenCode {
+        request: Request::Prompt { text, .. },
+        ..
+    } = inbox.try_recv().unwrap()
+    else {
+        panic!("text prompt");
+    };
+    assert_eq!(text, "  [Pasted ~3 lines] one\ntwo\nthree 界\n二\n三  end ");
+}
+
+#[tokio::test]
+async fn structured_mentions_and_images_refuse_submission_without_clearing() {
+    let (mut state, mut inbox, _control) = state(None);
+    state.handle_paste("@file");
+    state.editor.mark_file_mention(0, 5, &state.input);
+    assert!(state.handle_key(KeyAction::Enter).await.note.is_some());
+    assert_eq!(state.input(), "@file");
+    assert!(state.editor.has_file_mentions());
+    state.restore_prompt(String::new());
+    state
+        .editor
+        .paste_image(
+            &mut state.input,
+            std::sync::Arc::from([0u8]),
+            MAX_INPUT_BYTES,
+        )
+        .unwrap();
+    assert!(state.queue_prompt().await.note.is_some());
+    assert!(state.editor.has_images());
+    assert!(inbox.try_recv().is_err());
 }
 
 #[tokio::test]

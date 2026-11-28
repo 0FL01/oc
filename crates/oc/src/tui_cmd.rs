@@ -4106,6 +4106,9 @@ async fn apply_owned_intent(
             if !loop_state.root_navigation_allowed(state) {
                 return Err("child session: read-only history; saved tabs are unchanged".into());
             }
+            if state.opencode_home_creation_pending() {
+                return Err("OpenCode session creation pending".into());
+            }
             loop_state.sync_tabs(state);
             if let Some(home) = &loop_state.home {
                 if typed_new {

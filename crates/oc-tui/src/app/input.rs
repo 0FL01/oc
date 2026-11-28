@@ -467,6 +467,9 @@ impl TuiState {
         {
             return Some("child session: read-only history; saved tabs are unchanged");
         }
+        if *action == CommandAction::NewSession && self.opencode_home_creation_pending() {
+            return Some("OpenCode session creation pending");
+        }
         if matches!(action, CommandAction::CloseTab)
             && (self.has_pending_submission() || self.has_pending_model_commit())
         {
@@ -2828,9 +2831,11 @@ impl TuiState {
         }
         let mut clean = String::with_capacity(text.len().min(MAX_INPUT_BYTES));
         let mut exceeded = false;
+        let preserve_tabs = self.is_opencode();
         for grapheme in text.graphemes(true) {
             let safe = match grapheme {
                 "\r\n" | "\r" => "\n",
+                "\t" if preserve_tabs => "\t",
                 "\t" => " ",
                 _ if grapheme.chars().any(char::is_control) && grapheme != "\n" => continue,
                 _ => grapheme,
@@ -3073,7 +3078,25 @@ impl TuiState {
         {
             return self.run_command(command);
         }
+        let enter_during_admission = self.panel == TuiPanel::None
+            && (action == KeyAction::Enter
+                || matches!(&action, KeyAction::SequenceKey(key, _) if key == "enter"))
+            && self
+                .opencode
+                .as_ref()
+                .is_some_and(opencode::State::submitting);
         self.poll_submission_receipts();
+        if enter_during_admission
+            && !self
+                .opencode
+                .as_ref()
+                .is_some_and(opencode::State::submitting)
+        {
+            // The key arrived while the previous submission was pending. In
+            // particular, it cannot be a retry of a draft just restored here.
+            self.leader = None;
+            return KeyOutcome::default();
+        }
         if self
             .leader_deadline()
             .is_some_and(|until| Instant::now() >= until)
@@ -3707,9 +3730,7 @@ impl TuiState {
                 ..Default::default()
             };
         }
-        if self.app.is_opencode()
-            && (self.input.trim().is_empty() || !self.input.trim_start().starts_with('/'))
-        {
+        if self.is_opencode() && !self.input.starts_with('/') {
             return self.opencode_enter();
         }
         if self.has_occupied_submission() {

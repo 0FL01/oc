@@ -7,14 +7,17 @@ and isolated functional qualification**; see the
 gates, artifacts and limits. Do not enable the test package or modify a live owner to try
 the candidate. Stock 2.2.7 has a demonstrated shutdown defect; the required
 awaited lifecycle candidate is under [upstream/](upstream/README.md), not in an
-official release by assertion.
+official release by assertion. **Current stock 2.4.2 discovers this plugin but
+does not start its Rust child:** the awaited pre-destroy hook is still absent.
+The [current parity goal](../../docs/goals/2026-11-28-ts-frontend-parity.md)
+separates stock-host evidence from the real TS-service/fixture-host round trip.
 
-The prior generated root target disappeared after its historical verification;
+At the time of the historical 2.2.7 qualification, the generated root target disappeared;
 the loss mechanism was not established. One authorized release-only rebuild has
-restored `target/release/oc2` and a separate verified copy at
+restored that run's `target/release/oc2` and a separate verified copy at
 `/home/opencode/.cache/opencode-tmp/opencode/rust-tui-plugin-v227/artifacts/oc2`.
-Both have SHA256 `393680cea4d60ede9a51126b42e7daa93bc6e07be722e65638bb5fd8e4ec1ba8`
-and pass help/version; fresh basic/lifecycle probes pass on the preserved copy.
+Both then had SHA256 `393680cea4d60ede9a51126b42e7daa93bc6e07be722e65638bb5fd8e4ec1ba8`
+and passed help/version; basic/lifecycle probes passed on the preserved copy.
 Source/build provenance is in `provenance.json` beside that copy and in the goal.
 These are local delivery artifacts, not an installation or an upstream release.
 
@@ -45,9 +48,11 @@ The first slice includes sessions, process-local tabs, opaque-cursor history,
 text/reasoning/tool presentation, prompt admission, explicit execution interrupt
 and pending-input removal, model/agent selection, permissions and compatible
 question forms. Picker selection is a draft; blank Enter or prompt submission
-commits it. Create and prompt are separate effects: a known prompt refusal keeps
-the created session and editable draft. Prompt ACK means durable inbox admission,
-not execution start. Native atomic fresh submission is unchanged.
+commits it. Create and prompt are separate effects: a known prompt refusal does
+not undo the created session. On admission Rust clears the submitted composer
+for new edits; a known refusal restores the original draft only if the new editor
+is untouched. An unknown outcome never resends it. Prompt ACK means durable inbox
+admission, not execution start. Native atomic fresh submission is unchanged.
 
 `/exit` returns to stock without interrupting backend work. Unknown effects,
 stream loss and resource overflow fail-stop rather than replaying requests.
@@ -59,7 +64,7 @@ not promised. Tabs are not shared or persisted as backend workspace state.
 
 No low-refresh renderer or polling paint loop replaces the existing Rust path.
 Code reuse and synthetic PTY tests are not perceptual or high-Hz qualification;
-complete feature/performance parity remains a separate contract discussion.
+complete feature/performance parity is tracked in the current parity goal.
 
 ## Functional qualification
 

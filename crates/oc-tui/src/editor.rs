@@ -253,6 +253,25 @@ impl Editor {
         self.chips.iter().any(|c| c.image.is_some())
     }
 
+    pub(crate) fn has_file_mentions(&self) -> bool {
+        !self.mentions.is_empty()
+    }
+
+    /// Stock inserts a space after each paste placeholder, outside its extmark.
+    /// Our chip projects that separator virtually; include it when expanding
+    /// for the OpenCode wire, without changing the raw draft or its offsets.
+    pub(crate) fn expanded_paste_text(&self, text: &str) -> String {
+        let mut expanded = String::with_capacity(text.len() + self.chips.len());
+        let mut start = 0;
+        for chip in self.chips.iter().filter(|chip| chip.image.is_none()) {
+            expanded.push_str(&text[start..chip.end]);
+            expanded.push(' ');
+            start = chip.end;
+        }
+        expanded.push_str(&text[start..]);
+        expanded
+    }
+
     pub(crate) fn paste_image(
         &mut self,
         text: &mut String,

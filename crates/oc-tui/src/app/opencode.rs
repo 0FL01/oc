@@ -96,7 +96,7 @@ struct Pending {
     receipt: Receipt,
     phase: Phase,
     desired: Selection,
-    text: Option<String>,
+    draft: Option<crate::ComposerDraft>,
     revision: u64,
     delivery: oc_core::queries::InboxDelivery,
 }
@@ -232,6 +232,13 @@ impl TuiState {
     pub fn is_opencode(&self) -> bool {
         self.app.is_opencode()
     }
+    /// Replacing this Home would drop the receipt that links creation to its prompt.
+    pub fn opencode_home_creation_pending(&self) -> bool {
+        self.opencode
+            .as_ref()
+            .and_then(|source| source.pending.as_ref())
+            .is_some_and(|pending| matches!(pending.phase, Phase::Create))
+    }
     pub fn opencode_selection(&self) -> Option<Selection> {
         self.opencode
             .as_ref()
@@ -328,7 +335,7 @@ impl TuiState {
                 ..Default::default()
             };
         }
-        if self.editor.has_images() || self.editor.has_prompt_parts() {
+        if self.editor.has_images() || self.editor.has_file_mentions() {
             return KeyOutcome {
                 note: Some(
                     "Attachments are unavailable in the OpenCode bridge; use stock TUI".into(),
@@ -362,7 +369,7 @@ impl TuiState {
                 })
                 .or_else(|| current.model.clone()),
         };
-        let text = (!self.input.trim().is_empty()).then(|| self.input.trim().to_owned());
+        let has_text = !self.input.trim().is_empty();
         let (phase, request) = if let Some(session) = self.session.clone() {
             if desired.agent != current.agent && desired.agent.is_some() {
                 (
@@ -380,19 +387,19 @@ impl TuiState {
                         model: desired.model.clone().expect("model"),
                     },
                 )
-            } else if let Some(text) = &text {
+            } else if has_text {
                 (
                     Phase::Prompt,
                     Request::Prompt {
                         session,
-                        text: text.clone(),
+                        text: self.editor.expanded_paste_text(&self.input),
                         delivery,
                     },
                 )
             } else {
                 return KeyOutcome::default();
             }
-        } else if text.is_some() {
+        } else if has_text {
             (
                 Phase::Create,
                 Request::Create {
@@ -404,11 +411,23 @@ impl TuiState {
         };
         match self.app.request_opencode(request) {
             Ok(receipt) => {
+                // Isolate subsequent edits and keep the whole submitted draft
+                // available for a known refusal, including chips and undo state.
+                let draft = has_text.then(|| {
+                    self.input_revision = self.input_revision.wrapping_add(1);
+                    self.slash_selected = 0;
+                    self.slash_dismissed = None;
+                    self.clear_mentions();
+                    crate::ComposerDraft {
+                        text: std::mem::take(&mut self.input),
+                        editor: std::mem::take(&mut self.editor),
+                    }
+                });
                 self.opencode.as_mut().expect("OpenCode view").pending = Some(Pending {
                     receipt,
                     phase,
                     desired,
-                    text,
+                    draft,
                     revision: self.input_revision,
                     delivery,
                 });
@@ -428,30 +447,27 @@ impl TuiState {
             if let Some(result) = pending.receipt.try_result() {
                 self.opencode = Some(source);
                 match result {
-                    Ok(Reply::Created { session }) => {
-                        // This ACK precedes prompt admission. Never undo the root
-                        // or its editable draft after a later prompt refusal.
+                    Ok(Reply::Created { session }) if matches!(pending.phase, Phase::Create) => {
+                        // Creation commits independently of prompt admission.
+                        // A later prompt refusal must not undo the new session.
                         self.session = Some(session.id);
                         self.home = false;
                         self.session_title = session.title;
                         self.apply_opencode_selection(session.selection);
                         self.next_opencode(pending, false);
                     }
-                    Ok(Reply::Selection { selection }) => {
+                    Ok(Reply::Selection { selection })
+                        if matches!(pending.phase, Phase::Agent | Phase::Model) =>
+                    {
                         let model = matches!(pending.phase, Phase::Agent)
                             && !same_model(&pending.desired.model, &selection.model)
                             && pending.desired.model.is_some();
                         self.apply_opencode_selection(selection);
                         self.next_opencode(pending, model);
                     }
-                    Ok(Reply::Admitted { .. }) => {
+                    Ok(Reply::Admitted { .. }) if matches!(pending.phase, Phase::Prompt) => {
                         // Admission is not execution-start. Actual running and
                         // pending-input state come from their own public reads.
-                        if self.input_revision == pending.revision {
-                            self.input.clear();
-                            self.editor.clear();
-                            self.input_revision += 1;
-                        }
                         if self
                             .agent_draft
                             .as_ref()
@@ -462,8 +478,11 @@ impl TuiState {
                         }
                         self.request_opencode_refresh();
                     }
-                    Ok(_) => self.push_note("Unexpected OpenCode acknowledgement; input retained"),
-                    Err(error) => self.push_note(&format!("{error}; session and draft retained")),
+                    Ok(_) => self.push_note("Unexpected OpenCode acknowledgement; nothing resent"),
+                    Err(CoreError::Shutdown) => {
+                        self.push_note("OpenCode admission outcome unknown; nothing resent");
+                    }
+                    Err(error) => self.opencode_refusal(pending, error),
                 }
                 source = self.opencode.take().expect("OpenCode view");
             } else {
@@ -525,11 +544,11 @@ impl TuiState {
                 session,
                 model: pending.desired.model.clone().expect("selected model"),
             }
-        } else if let Some(text) = &pending.text {
+        } else if let Some(draft) = &pending.draft {
             pending.phase = Phase::Prompt;
             Request::Prompt {
                 session,
-                text: text.clone(),
+                text: draft.editor.expanded_paste_text(&draft.text),
                 delivery: pending.delivery,
             }
         } else {
@@ -541,8 +560,19 @@ impl TuiState {
                 pending.receipt = receipt;
                 self.opencode.as_mut().expect("OpenCode view").pending = Some(pending);
             }
-            Err(error) => self.push_note(&format!("{error}; session and draft retained")),
+            Err(error) => self.opencode_refusal(pending, error),
         }
+    }
+
+    fn opencode_refusal(&mut self, pending: Pending, error: CoreError) {
+        if let Some(draft) = pending.draft {
+            if self.input_revision != pending.revision {
+                self.push_note("OpenCode did not accept the prompt; the editor changed, so the previous draft was not restored");
+                return;
+            }
+            self.restore_composer_draft(draft);
+        }
+        self.push_note(&error.to_string());
     }
 
     pub fn request_opencode_refresh(&mut self) {

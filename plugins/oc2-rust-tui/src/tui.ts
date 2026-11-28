@@ -187,7 +187,7 @@ export default Plugin.define({
         // Only declared, decoded API refusals are known outcomes. Transport,
         // abort and malformed responses never authorize a mutation resend.
         const known = knownRefusal(error)
-        send({ type: "response", id, reply: null, error: known ? "OpenCode refused this request; the draft was retained" : null, unknown: !known })
+        send({ type: "response", id, reply: null, error: known ? "OpenCode refused this request" : null, unknown: !known })
         if (!known) fail("OpenCode request outcome is unknown")
       } finally { inFlight.delete(id) }
     }

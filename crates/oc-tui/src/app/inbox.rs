@@ -125,8 +125,13 @@ impl TuiState {
     /// `<leader>Enter` (OC2 `prompt.queue`).
     pub(super) async fn queue_prompt(&mut self) -> KeyOutcome {
         let text = self.input.trim();
+        let command = if self.is_opencode() {
+            &self.input
+        } else {
+            text
+        };
         if self.prompt_shell_mode()
-            || text.starts_with('/') && !self.is_workspace_command(text)
+            || command.starts_with('/') && !self.is_workspace_command(command)
             || matches!(text, "exit" | "quit" | ":q")
         {
             return KeyOutcome {
