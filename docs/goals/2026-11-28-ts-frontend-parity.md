@@ -15,6 +15,8 @@ Status: active · 2026-11-28. Источник: запрос на RECON и по�
 
 Каждая итерация: вопрос → минимальная проверяемая гипотеза → прототип → измерение против зафиксированного upstream → минимальная реализация → тот же сценарий от клавиши до backend и кадра → обновить этот документ. Следующий срез меняем по evidence. Offline unit/fixture, upstream source, PTY с подставным peer и настоящая парная E2E — разные уровни доказательства.
 
+**Текущая позиция.** Обычный prompt, partial stream, durable history/reopen и delayed ACK проверены через production bridge на настоящем TS service, с отдельным fixture-владельцем PTY. C1 принят; H1–H3 (перехват terminal у stock) не приняты. Ближайший backend-срез — E1: посторонняя сессия не должна выключать viewer. Даже идеальная геометрия не исправляет такую ошибку. Подробности RED/GREEN и ограничения — в checkpoints ниже.
+
 ## Какая именно пара исследована
 
 - Наш старт `e8fbafecb75ac8eb63d9457a88e423b922d3d869`; upstream **TS** `.local/opencode@eeeeaa0db3c18567bccbd2fca68b9cc6fe6227ee`, manifests CLI/TUI 2.4.1, OpenTUI 0.9.9, Effect 4.1.0. Это локальный `dev`, не отождествлять с последним релизным тегом. `4ef8064939` сменил OpenTUI, `697db19210` закрепил model speeds, `b8cbd0e43c` менял отмену подписки, `63b7f04555` — experimental spaces. Upstream `packages/cli-rs` (`6b1df0cceb`, `c3eea9045e`) — другой Rust-клиент, **источник fixtures и протокольных идей**, не целевой TS визуал и не runnable host нашего плагина.
@@ -24,7 +26,7 @@ Status: active · 2026-11-28. Источник: запрос на RECON и по�
 
 ## Журнал RECON: измерения, не обещания
 
-Здесь `P` = `plugins/oc2-rust-tui/src`, `U` = `.local/opencode/packages`, `R` = `crates/oc-tui/src`. Временные пробы использовали синтетические данные. Числа ниже — результаты отдельных запусков, не нормативные пороги и не суммируются между методами.
+Здесь `P` = `plugins/oc2-rust-tui/src`, `U` = `.local/opencode/packages`, `R` = `crates/oc-tui/src`. Следующая таблица фиксирует **исходное состояние до правок**, а не статус на текущем HEAD. Последующие проверки H2, C1, V2 и CPU/RSS описаны ниже. Временные пробы использовали синтетические данные. Числа — результаты отдельных запусков, не нормативные пороги и не суммируются между методами.
 
 | Проба | Наблюдение | Что исключено / что меняет |
 |---|---|---|
@@ -166,7 +168,7 @@ python3 -I "$P/probe.py" --repo "$PWD" --opencode "$HOME/.opencode/bin/opencode"
 
 **Не складывать** отдельные Rust child и stock service цифры как замер связки с плагином: held stock renderer/JS host, SSE projection, provider и IPC в этой Rust CPU-метрике не учтены. Один 56 ms outlier сохранился в распределении; механизм не установлен. Stock streaming и monitor present не измерялись.
 
-**Новая гипотеза S6:** отдельная последовательность older → newer → wheel до видимого конца/исчезновения Jump to latest → 120 live deltas **не показала новый marker**, хотя прежний хвост и draft видны. Не выдавать такой run за быстрый stream. Сначала проверить `State.detached` при переходе через последнюю непустую страницу с cursor и пустую следующую, затем повторить с real TS read/event и привязкой к user scroll intent.
+**S6, ложная тревога в первом scroll control:** older → newer → wheel до видимого конца → 120 live deltas не показали marker на fixture, который ставил `newer:null` на последней **непустой** странице. Это не contract текущего TS: `U/server/src/handlers/message.ts` даёт previous и next на каждой непустой странице. На том же старом `0f5740…` изменили только semantics ответа peer: при последнем cursor вернул пустую страницу. Действительно пришёл дополнительный `history`, `State.detached` снялся, decoded frame показал `STREAMZEND987`, прежний tail и draft, без Jump to latest (`$TMPDIR/oc2-live-edge-JJ6aWw/pair/trial-1/{trace,summary}.json`). **Не исправлять renderer из-за первого mock-результата.** Реальный API с interleaved update и полная проверка порядка IDs всё ещё S6.
 
 ### Как воспроизвести H1/H2, не испортив старую пару
 
@@ -188,3 +190,5 @@ patch --dry-run --batch --forward --fuzz=0 -d "$OPENTUI_SCRATCH" -p1 < "$D/candi
 На старом child delayed ACK превратил `was` + новый `-new` в следующий `was-new`. Теперь Rust переносит исходный editor (включая caret/chips/undo) в конкретное pending admission, освобождая composer для **нового** ввода. Только known refusal и неизменённая revision могут вернуть исходный editor. Поддержаны точный внешний whitespace, вставленные tab и collapsed text-only paste; structured media/mentions остаются неподдержанными, закрытие/ошибка не порождают retry. После ручного разворачивания chip его внешний separator пока не воспроизводится как у stock (C2). Recall/history — тоже C2, не часть этого исправления.
 
 Независимое ревью выявило две дополнительные гонки: Enter, которым UI впервые увидел refusal, мог повторно отправить восстановленный draft; `/new` на Home мог потерять receipt от ещё не завершённого create. Исправлены и проверены обе (включая leader+Enter и tab Add). Граница между committed create и failed admission сохранена. `cargo test -p oc-tui --lib --locked --offline`: **758 passed**; scoped Clippy `-p oc-tui -p oc2 --all-targets … -D warnings`, offline release build прошли. Новый `target/release/oc2` SHA256 `2119d2d9a859ff5117071ae2419c1b336c5ba6643954abcade5dbb9432e89931`. Scripted peer `$TMPDIR/rust-composer-check.aQJDeV/run.PUfnU7/frames.json`: исходный prompt один раз несмотря на двойной Enter, новый draft только `next-only`, известный refusal/retry, unknown → exit 1/termios восстановлен/0 replay. Повтор data-plane probe **на новом ELF** (`run.ee2j8vtb`): 1 create, 1 admission, 1 SSE connection, partial text до release, независимые user/assistant/idle и reopen PASS. Это не замена stock terminal handoff.
+
+**Решающая дифференциальная проверка C1 через production bridge:** `$TMPDIR/oc2-stock-c1-probe.zqTLaLbj/{README.md,probe.py,host.ts}` (тот же способ вызова, что data-plane выше). Задержана выдача **реального HTTP ACK уже после durable acceptance**, а не генерация. Дополнительный Enter при удержанном ACK не создал вторую сессию/первый prompt. На старом ELF stock history после следующего Enter сохранила `c1-first-only-42  c1-second-43 tail-typed-43` (RED `run._sjb__io`). На `edd3e15f4` — только `"  c1-second-43\ttail-typed-43  "` (GREEN `run.e0arv8qu`), одна сессия, два отдельных turn после reopen; UI не рисовал старый текст во втором composer. Tab доказан независимым чтением данных, не шириной glyph gap. **C1 (обычный/свёрнутый text-only prompt) принят на data plane**.
