@@ -25,10 +25,17 @@ def compare(mode):
     cwd = Path('/work') / mode
     cwd.mkdir()
     (cwd / 'project').mkdir()
-    if mode == 'stock-plugin':
-        (cwd / 'project' / 'opencode.json').write_text(json.dumps({'plugins': ['/opt/plugin']}))
     env = dict(PATH='/opt:/usr/bin:/bin', TERM='xterm-256color', LANG='C.UTF-8', HOME=str(cwd),
                OPENCODE_DISABLE_MODELS_FETCH='true', OPENCODE_DISABLE_AUTOUPDATE='true')
+    if mode == 'stock-plugin':
+        (cwd / 'project' / 'opencode.json').write_text(json.dumps({'plugins': ['/opt/plugin']}))
+        # The production plugin resolves its child by PATH. Keep real exec
+        # semantics if it is reached, but distinguish refusal from crash/return.
+        (cwd / 'bin').mkdir()
+        launcher = cwd / 'bin' / 'oc2'
+        launcher.write_text('#!/bin/sh\n: > "$HOME/child-spawned"\nexec /opt/oc2 "$@"\n')
+        launcher.chmod(0o700)
+        env['PATH'] = f'{launcher.parent}:' + env['PATH']
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 0, 0))
     original = termios.tcgetattr(slave)
@@ -111,6 +118,8 @@ def compare(mode):
                               exit=exit_code)), flush=True)
         if mode == 'rust':
             assert exit_code == 0, 'Rust did not quit cleanly'
+        if mode == 'stock-plugin':
+            assert not (cwd / 'child-spawned').exists(), 'unpatched host launched a Rust child'
         assert len(cells) == 1, 'ambiguous draft marker'
         return cells[0]
     finally:
@@ -171,7 +180,7 @@ def main():
     rust = compare('rust')
     assert stock == rust, f'Home draft position differs: {stock=} {rust=}'
     if '--check-unpatched-host' in sys.argv:
-        compare('stock-plugin')
+        assert compare('stock-plugin') == stock, 'fallback changed the stock composer position'
 
 
 if __name__ == '__main__':
